@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes, maximum-scale=2.0">
+    <title>记账本</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'Segoe UI', Roboto, sans-serif; background: #f5f6fa; padding: 10px; }
+        .container { max-width: 480px; margin: 0 auto; }
+        h2 { text-align: center; margin: 10px 0; color: #2f3640; }
+        .card { background: white; border-radius: 12px; padding: 15px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        button { background: #4a69bd; color: white; border: none; padding: 10px 16px; border-radius: 8px; font-size: 14px; cursor: pointer; }
+        button.secondary { background: #e84118; }
+        input, select { width: 100%; padding: 10px; margin: 5px 0 10px; border: 1px solid #dcdde1; border-radius: 8px; font-size: 14px; }
+        .employee-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #ecf0f1; }
+        .emp-name { font-weight: bold; }
+        .emp-wage { color: #718093; font-size: 13px; }
+        .emp-actions button { padding: 4px 10px; font-size: 12px; margin-left: 5px; }
+        .calendar { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 2px; margin: 10px 0; }
+        .calendar th { background: #4a69bd; color: white; padding: 8px 0; border-radius: 6px; font-size: 13px; }
+        .calendar td { text-align: center; vertical-align: middle; }
+        .day-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 55px; background: #dfe6e9; border-radius: 8px; font-size: 14px; font-weight: bold; cursor: pointer; position: relative; }
+        .work-day { background: #a5d6a5; }
+        .leave-day { background: #ef9a9a; }
+        .day-num { font-size: 16px; }
+        .day-info { font-size: 10px; color: #2f3640; margin-top: 2px; }
+        .empty-cell { background: transparent; }
+        .nav-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+        .stats-row { display: flex; justify-content: space-between; }
+        .popup { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; padding: 20px; border-radius: 16px; width: 90%; max-width: 400px; z-index: 999; box-shadow: 0 10px 30px rgba(0,0,0,0.3); display: none; }
+        .overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.4); z-index: 998; display: none; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h2>📊 记账本</h2>
+
+    <!-- 员工列表 -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <strong>员工列表</strong>
+            <button id="addEmpBtn">+ 添加员工</button>
+        </div>
+        <div id="empList"></div>
+    </div>
+
+    <!-- 当前选中员工显示 -->
+    <div class="card" id="selectedEmpCard" style="display: none;">
+        <strong id="selectedEmpName"></strong> 时薪 <span id="selectedEmpWage"></span> 元
+    </div>
+
+    <!-- 日历 -->
+    <div class="card" id="calendarCard" style="display: none;">
+        <div class="nav-row">
+            <button id="prevMonthBtn">◀</button>
+            <strong id="monthLabel"></strong>
+            <button id="nextMonthBtn">▶</button>
+        </div>
+        <table class="calendar" id="calTable"></table>
+        <div class="stats-row">
+            <button id="statsMonthBtn">本月工资</button>
+            <button id="statsTotalBtn">累计总工资</button>
+        </div>
+    </div>
+</div>
+
+<!-- 编辑日期的弹窗 -->
+<div class="overlay" id="overlay"></div>
+<div class="popup" id="editPopup">
+    <h3 id="popupTitle"></h3>
+    <label>类型</label>
+    <select id="recordType">
+        <option value="work">工作</option>
+        <option value="leave">假期</option>
+        <option value="none">无（清除）</option>
+    </select>
+    <div id="workFields">
+        <label>工作时长（小时）</label>
+        <input type="number" id="workHours" value="8" step="0.5" min="0.5">
+    </div>
+    <div id="leaveFields" style="display:none;">
+        <label>假期类型</label>
+        <select id="leaveType">
+            <option>病假</option><option>事假</option><option>年假</option><option>其他</option>
+        </select>
+    </div>
+    <label>备注（可选）</label>
+    <input type="text" id="noteText">
+    <div style="text-align: right; margin-top: 15px;">
+        <button onclick="saveRecord()" style="margin-right: 8px;">保存</button>
+        <button class="secondary" onclick="closePopup()">取消</button>
+    </div>
+</div>
+
+<script>
+    // ========== 数据库模拟（localStorage） ==========
+    const DB_KEY = 'payroll_data_v2';
+    let data = JSON.parse(localStorage.getItem(DB_KEY)) || { employees: [], records: {} };
+    // employee 结构: { id, name, hourlyWage }
+    // records: { "empId-date": { type: 'work'/'leave', hours, leaveType, note } }
+
+    function saveDB() {
+        localStorage.setItem(DB_KEY, JSON.stringify(data));
+    }
+
+    function getEmployeeById(empId) {
+        return data.employees.find(e => e.id == empId);
+    }
+
+    function getRecord(empId, dateStr) {
+        return data.records[`${empId}-${dateStr}`] || null;
+    }
+
+    function setRecord(empId, dateStr, rec) {
+        if (rec === null) {
+            delete data.records[`${empId}-${dateStr}`];
+        } else {
+            data.records[`${empId}-${dateStr}`] = rec;
+        }
+        saveDB();
+    }
+
+    // 删除员工时清除其所有记录
+    function deleteEmployee(empId) {
+        data.employees = data.employees.filter(e => e.id != empId);
+        Object.keys(data.records).forEach(key => {
+            if (key.startsWith(`${empId}-`)) delete data.records[key];
+        });
+        saveDB();
+    }
+
+    // ========== 应用状态 ==========
+    let selectedEmpId = null;
+    let currentYear = new Date().getFullYear();
+    let currentMonth = new Date().getMonth() + 1; // 1-12
+
+    // ========== UI 元素 ==========
+    const empListDiv = document.getElementById('empList');
+    const selectedEmpCard = document.getElementById('selectedEmpCard');
+    const calendarCard = document.getElementById('calendarCard');
+    const calTable = document.getElementById('calTable');
+    const monthLabel = document.getElementById('monthLabel');
+    const overlay = document.getElementById('overlay');
+    const editPopup = document.getElementById('editPopup');
+    const popupTitle = document.getElementById('popupTitle');
+    const recordTypeSelect = document.getElementById('recordType');
+    const workFields = document.getElementById('workFields');
+    const leaveFields = document.getElementById('leaveFields');
+    const workHoursInput = document.getElementById('workHours');
+    const leaveTypeSelect = document.getElementById('leaveType');
+    const noteText = document.getElementById('noteText');
+
+    let editingDate = null; // 当前正在编辑的日期字符串 YYYY-MM-DD
+
+    // ========== 渲染员工列表 ==========
+    function renderEmployeeList() {
+        empListDiv.innerHTML = '';
+        if (data.employees.length === 0) {
+            empListDiv.innerHTML = '<p style="color:#7f8c8d;">暂无员工，请添加</p>';
+            selectedEmpCard.style.display = 'none';
+            calendarCard.style.display = 'none';
+            return;
+        }
+        data.employees.forEach(emp => {
+            const div = document.createElement('div');
+            div.className = 'employee-item';
+            div.innerHTML = `
+                <div>
+                    <span class="emp-name">${emp.name}</span>
+                    <span class="emp-wage">¥${emp.hourlyWage}/h</span>
+                </div>
+                <div class="emp-actions">
+                    <button onclick="selectEmployee(${emp.id})">选择</button>
+                    <button class="secondary" onclick="deleteEmp(${emp.id})">删除</button>
+                </div>
+            `;
+            empListDiv.appendChild(div);
+        });
+    }
+
+    // ========== 员工操作 ==========
+    document.getElementById('addEmpBtn').addEventListener('click', () => {
+        const name = prompt('请输入员工姓名：');
+        if (!name) return;
+        const wage = parseFloat(prompt('请输入每小时工资（元）：', '20'));
+        if (isNaN(wage) || wage <= 0) return alert('工资必须大于0');
+        const newId = data.employees.length ? Math.max(...data.employees.map(e => e.id)) + 1 : 1;
+        data.employees.push({ id: newId, name, hourlyWage: wage });
+        saveDB();
+        renderEmployeeList();
+    });
+
+    function deleteEmp(empId) {
+        if (!confirm('确定删除该员工？所有工作记录也会被清除。')) return;
+        deleteEmployee(empId);
+        if (selectedEmpId == empId) {
+            selectedEmpId = null;
+            selectedEmpCard.style.display = 'none';
+            calendarCard.style.display = 'none';
+        }
+        renderEmployeeList();
+    }
+
+    function selectEmployee(empId) {
+        selectedEmpId = empId;
+        const emp = getEmployeeById(empId);
+        if (!emp) return;
+        document.getElementById('selectedEmpName').textContent = emp.name;
+        document.getElementById('selectedEmpWage').textContent = emp.hourlyWage;
+        selectedEmpCard.style.display = 'block';
+        calendarCard.style.display = 'block';
+        currentYear = new Date().getFullYear();
+        currentMonth = new Date().getMonth() + 1;
+        renderCalendar();
+    }
+
+    window.selectEmployee = selectEmployee;
+    window.deleteEmp = deleteEmp;
+
+    // ========== 日历渲染 ==========
+    function renderCalendar() {
+        if (!selectedEmpId) return;
+        monthLabel.textContent = `${currentYear}年 ${currentMonth}月`;
+        const firstDay = new Date(currentYear, currentMonth - 1, 1);
+        const lastDay = new Date(currentYear, currentMonth, 0);
+        const startDayOfWeek = (firstDay.getDay() + 6) % 7; // 周一=0 ... 周日=6
+
+        let html = '<tr><th>一</th><th>二</th><th>三</th><th>四</th><th>五</th><th>六</th><th>日</th></tr>';
+
+        let day = 1;
+        const totalDays = lastDay.getDate();
+        for (let row = 0; row < 6; row++) {
+            html += '<tr>';
+            for (let col = 0; col < 7; col++) {
+                if (row === 0 && col < startDayOfWeek) {
+                    html += '<td><div class="day-cell empty-cell"></div></td>';
+                } else if (day > totalDays) {
+                    html += '<td><div class="day-cell empty-cell"></div></td>';
+                } else {
+                    const dateStr = `${currentYear}-${String(currentMonth).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+                    const rec = getRecord(selectedEmpId, dateStr);
+                    let cellClass = 'day-cell';
+                    let infoHtml = '';
+                    if (rec) {
+                        if (rec.type === 'work') {
+                            cellClass += ' work-day';
+                            infoHtml = `<div class="day-info">${rec.hours}h</div>`;
+                        } else if (rec.type === 'leave') {
+                            cellClass += ' leave-day';
+                            infoHtml = `<div class="day-info">${rec.leaveType}</div>`;
+                        }
+                    }
+                    html += `<td><div class="${cellClass}" onclick="openEditPopup('${dateStr}')"><span class="day-num">${day}</span>${infoHtml}</div></td>`;
+                    day++;
+                }
+            }
+            html += '</tr>';
+            if (day > totalDays) break;
+        }
+        calTable.innerHTML = html;
+    }
+
+    // ========== 编辑记录弹窗 ==========
+    function openEditPopup(dateStr) {
+        editingDate = dateStr;
+        popupTitle.textContent = `编辑 ${dateStr}`;
+        const rec = getRecord(selectedEmpId, dateStr);
+        if (rec) {
+            recordTypeSelect.value = rec.type;
+            workHoursInput.value = rec.hours || 8;
+            leaveTypeSelect.value = rec.leaveType || '病假';
+            noteText.value = rec.note || '';
+        } else {
+            recordTypeSelect.value = 'work';
+            workHoursInput.value = 8;
+            leaveTypeSelect.value = '病假';
+            noteText.value = '';
+        }
+        toggleFields();
+        overlay.style.display = 'block';
+        editPopup.style.display = 'block';
+    }
+
+    function toggleFields() {
+        if (recordTypeSelect.value === 'work') {
+            workFields.style.display = 'block';
+            leaveFields.style.display = 'none';
+        } else if (recordTypeSelect.value === 'leave') {
+            workFields.style.display = 'none';
+            leaveFields.style.display = 'block';
+        } else {
+            workFields.style.display = 'none';
+            leaveFields.style.display = 'none';
+        }
+    }
+
+    recordTypeSelect.addEventListener('change', toggleFields);
+
+    function closePopup() {
+        overlay.style.display = 'none';
+        editPopup.style.display = 'none';
+    }
+
+    function saveRecord() {
+        const type = recordTypeSelect.value;
+        if (type === 'none') {
+            setRecord(selectedEmpId, editingDate, null);
+        } else if (type === 'work') {
+            const hours = parseFloat(workHoursInput.value);
+            if (isNaN(hours) || hours <= 0) return alert('请输入有效的工作时长（大于0）');
+            setRecord(selectedEmpId, editingDate, { type: 'work', hours, note: noteText.value || '' });
+        } else if (type === 'leave') {
+            setRecord(selectedEmpId, editingDate, { type: 'leave', leaveType: leaveTypeSelect.value, note: noteText.value || '' });
+        }
+        closePopup();
+        renderCalendar();
+    }
+
+    window.openEditPopup = openEditPopup;
+    window.closePopup = closePopup;
+    window.saveRecord = saveRecord;
+
+    // ========== 月份导航 ==========
+    document.getElementById('prevMonthBtn').addEventListener('click', () => {
+        if (currentMonth === 1) { currentMonth = 12; currentYear--; }
+        else currentMonth--;
+        renderCalendar();
+    });
+    document.getElementById('nextMonthBtn').addEventListener('click', () => {
+        if (currentMonth === 12) { currentMonth = 1; currentYear++; }
+        else currentMonth++;
+        renderCalendar();
+    });
+
+    // ========== 工资统计 ==========
+    function getMonthlyWorkHours(empId, year, month) {
+        let total = 0;
+        const daysInMonth = new Date(year, month, 0).getDate();
+        for (let d = 1; d <= daysInMonth; d++) {
+            const dateStr = `${year}-${String(month).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+            const rec = getRecord(empId, dateStr);
+            if (rec && rec.type === 'work') total += rec.hours;
+        }
+        return total;
+    }
+
+    function getAllMonthlyWorkHours(empId) {
+        const monthly = {};
+        const prefix = `${empId}-`;
+        Object.keys(data.records).forEach(key => {
+            if (key.startsWith(prefix)) {
+                const rec = data.records[key];
+                if (rec.type === 'work') {
+                    const parts = key.split('-');
+                    const y = parseInt(parts[1]);
+                    const m = parseInt(parts[2]);
+                    const ym = `${y}-${String(m).padStart(2,'0')}`;
+                    monthly[ym] = (monthly[ym] || 0) + rec.hours;
+                }
+            }
+        });
+        return monthly;
+    }
+
+    document.getElementById('statsMonthBtn').addEventListener('click', () => {
+        if (!selectedEmpId) return alert('请先选择一名员工');
+        const emp = getEmployeeById(selectedEmpId);
+        const hours = getMonthlyWorkHours(selectedEmpId, currentYear, currentMonth);
+        const wage = hours * emp.hourlyWage;
+        alert(`${currentYear}年${currentMonth}月\n工作时长：${hours.toFixed(1)} 小时\n工资：¥${wage.toFixed(2)}`);
+    });
+
+    document.getElementById('statsTotalBtn').addEventListener('click', () => {
+        if (!selectedEmpId) return alert('请先选择一名员工');
+        const emp = getEmployeeById(selectedEmpId);
+        const monthly = getAllMonthlyWorkHours(selectedEmpId);
+        let totalHours = 0;
+        let info = '';
+        Object.keys(monthly).sort().forEach(ym => {
+            const hrs = monthly[ym];
+            const wages = hrs * emp.hourlyWage;
+            totalHours += hrs;
+            info += `${ym}：${hrs.toFixed(1)}h  ¥${wages.toFixed(2)}\n`;
+        });
+        info += `\n总计：${totalHours.toFixed(1)} 小时\n总工资：¥${(totalHours * emp.hourlyWage).toFixed(2)}`;
+        alert(info);
+    });
+
+    // 初始化
+    renderEmployeeList();
+</script>
+</body>
+</html>
